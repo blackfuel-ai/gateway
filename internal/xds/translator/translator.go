@@ -574,8 +574,11 @@ func (t *Translator) addRouteToRouteConfig(
 			}
 			xdsRoute.ResponseHeadersToAdd = append(xdsRoute.ResponseHeadersToAdd, http3AltSvcHeader)
 		}
-		vHost.Routes = append(vHost.Routes, xdsRoute)
 
+		// Create cluster BEFORE adding route to ensure consistency.
+		// If cluster creation fails, we skip adding the route to prevent
+		// "cluster_not_found" (NC) errors in Envoy where a route references
+		// a non-existent cluster.
 		if httpRoute.Destination != nil {
 			// Prepare extension resources for hook calls
 			var extensionResources []*unstructured.Unstructured
@@ -600,12 +603,12 @@ func (t *Translator) addRouteToRouteConfig(
 				ea.http2Settings = httpRoute.Traffic.HTTP2
 			}
 
-			var err error
+			var clusterErr error
 			// If there are no filters in the destination
 			// settings and ZoneAware routing isn't
 			// enabled we create a regular xds Cluster
 			if !httpRoute.NeedsClusterPerSetting() {
-				err = processXdsCluster(
+				clusterErr = processXdsCluster(
 					tCtx,
 					httpRoute.Destination.Name,
 					httpRoute.Destination.Settings,
@@ -613,28 +616,38 @@ func (t *Translator) addRouteToRouteConfig(
 					ea,
 					httpRoute.Destination.Metadata,
 				)
-				if err != nil {
-					errs = errors.Join(errs, err)
+				if clusterErr != nil {
+					errs = errors.Join(errs, clusterErr)
+					// Skip adding this route since cluster creation failed
+					continue
 				}
 			} else {
 				// If a filter does exist, we create a weighted cluster that's
 				// attached to the route, and create a xds Cluster per setting
+				var anyClusterFailed bool
 				for _, setting := range httpRoute.Destination.Settings {
 					tSettings := []*ir.DestinationSetting{setting}
-					err = processXdsCluster(
+					clusterErr = processXdsCluster(
 						tCtx,
 						setting.Name,
 						tSettings,
 						&HTTPRouteTranslator{httpRoute},
 						ea,
 						httpRoute.Destination.Metadata)
-					if err != nil {
-						errs = errors.Join(errs, err)
+					if clusterErr != nil {
+						errs = errors.Join(errs, clusterErr)
+						anyClusterFailed = true
 					}
 				}
+				// Skip adding this route if any cluster creation failed
+				if anyClusterFailed {
+					continue
+				}
 			}
-
 		}
+
+		// Only add route after cluster is successfully created (or if no cluster is needed)
+		vHost.Routes = append(vHost.Routes, xdsRoute)
 
 		if httpRoute.Mirrors != nil {
 			for _, mrr := range httpRoute.Mirrors {

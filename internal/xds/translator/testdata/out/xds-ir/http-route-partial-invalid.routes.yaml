@@ -23,21 +23,3 @@
         cluster: valid-route-dest
         upgradeConfigs:
         - upgradeType: websocket
-    - match:
-        headers:
-        - name: user
-          stringMatch:
-            exact: jason
-        - name: test
-          stringMatch:
-            suffix: end
-        prefix: /
-        queryParameters:
-        - name: debug
-          stringMatch:
-            exact: "yes"
-      name: invalid-route
-      route:
-        cluster: invalid-route-dest
-        upgradeConfigs:
-        - upgradeType: websocket
